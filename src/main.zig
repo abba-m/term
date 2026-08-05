@@ -3,6 +3,31 @@ const Io = std.Io;
 
 // const term = @import("term");
 
+const RawMode = struct {
+    pub fn set() !void {
+        var term = try std.posix.tcgetattr(std.posix.STDIN_FILENO);
+
+        // disable canonical mode (line buffering) and echo
+        term.lflag.ICANON = false;
+        term.lflag.ECHO = false;
+
+        // Disable signal handling (Ctrl-C)
+        term.lflag.ISIG = false;
+        try std.posix.tcsetattr(std.posix.STDIN_FILENO, .FLUSH, term);
+
+        std.debug.print("Raw mode is set!\n", .{});
+    }
+
+    pub fn clear() !void {
+        var term = try std.posix.tcgetattr(std.posix.STDIN_FILENO);
+        term.lflag.ICANON = true;
+        term.lflag.ECHO = true;
+        term.lflag.ISIG = true;
+        try std.posix.tcsetattr(std.posix.STDIN_FILENO, .FLUSH, term);
+        std.debug.print("Normal mode is restored!\n", .{});
+    }
+};
+
 pub fn main(init: std.process.Init) !void {
     // Prints to stderr, unbuffered, ignoring potential errors.
     // std.debug.print("All your {s} are belong to us.\n", .{"codebase"});
@@ -27,7 +52,10 @@ pub fn main(init: std.process.Init) !void {
     const stdout_writer = &stdout_file_writer.interface;
 
     // try term.printAnotherMessage(stdout_writer);
-    // TODO: .setRawMode
+    try RawMode.set();
+    defer RawMode.clear() catch |err| {
+        std.debug.print("Normal mode restore failed: {}\n", .{err});
+    };
 
     var counter: u8 = 1;
 
@@ -38,7 +66,8 @@ pub fn main(init: std.process.Init) !void {
         try io.sleep(.fromMilliseconds(1000), .awake);
         try stdout_writer.flush(); // Don't forget to flush!
 
-        try stdout_writer.print("\x1b[1A", .{}); // clear current line
+        try stdout_writer.print("\x1b[1A", .{}); // move up one line
+        try stdout_writer.print("\x1b[2K", .{}); // clear current line
     }
 }
 
