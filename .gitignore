@@ -1,0 +1,16 @@
+# Zig build artifacts
+.zig-cache/
+zig-cache/
+zig-out/
+
+# Debug symbols
+*.pdb
+*.dSYM/
+
+# macOS
+.DS_Store
+
+# Editors
+.vscode/
+.idea/
+*.swp
