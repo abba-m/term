@@ -1,46 +1,148 @@
 const std = @import("std");
 const Io = std.Io;
 
+fn ctrl_key(key: u8) u32 {
+    return (key) & 0x1f;
+}
+
 // const term = @import("term");
 
-const RawMode = struct {
-    pub fn set() !void {
-        var term = try std.posix.tcgetattr(std.posix.STDIN_FILENO);
+// *** data ***/
 
-        // disable canonical mode (line buffering) and echo
-        term.lflag.ICANON = false;
-        term.lflag.ECHO = false;
-
-        // Disable signal handling (Ctrl-C)
-        term.lflag.ISIG = false;
-        try std.posix.tcsetattr(std.posix.STDIN_FILENO, .FLUSH, term);
-
-        std.debug.print("Raw mode is set!\n", .{});
-    }
-
-    pub fn clear() !void {
-        var term = try std.posix.tcgetattr(std.posix.STDIN_FILENO);
-        term.lflag.ICANON = true;
-        term.lflag.ECHO = true;
-        term.lflag.ISIG = true;
-        try std.posix.tcsetattr(std.posix.STDIN_FILENO, .FLUSH, term);
-        std.debug.print("Normal mode is restored!\n", .{});
-    }
+const EditorConfig = struct {
+    termios: std.posix.termios = undefined,
+    screen_rows: u16,
+    screen_cols: u16,
 };
 
-pub fn main(init: std.process.Init) !void {
-    // Prints to stderr, unbuffered, ignoring potential errors.
-    // std.debug.print("All your {s} are belong to us.\n", .{"codebase"});
+var editorState: EditorConfig = EditorConfig{ .screen_cols = 0, .screen_rows = 0 };
 
-    // This is appropriate for anything that lives as long as the process.
-    const arena: std.mem.Allocator = init.arena.allocator();
+// *** terminal ***/
 
-    // Accessing command line arguments:
-    const args = try init.minimal.args.toSlice(arena);
-    for (args) |arg| {
-        std.log.info("arg: {s}", .{arg});
+fn enableRawMode(term: std.posix.termios) !void {
+    var raw = term;
+    // disable canonical mode (line buffering) and echo
+    raw.lflag.ICANON = false;
+    raw.lflag.ECHO = false;
+
+    // disable signal handling (Ctrl-C)
+    raw.lflag.ISIG = false;
+
+    // disable (Ctrl-V)
+    raw.lflag.IEXTEN = false;
+
+    // disable (Ctrl-S) & (Ctrl-Q)
+    raw.iflag.IXON = false;
+
+    // disable (Ctrl-M)
+    raw.iflag.ICRNL = false;
+
+    // disable all misc flags
+    raw.iflag.BRKINT = false;
+    raw.iflag.INPCK = false;
+    raw.iflag.ISTRIP = false;
+
+    // turn off all output processing
+    raw.oflag.OPOST = false;
+
+    // TODO:
+    // raw.cc[@backingInt(std.posix.V.MIN)] = 0;
+    // raw.cc[@backingInt(std.posix.V.TIME)] = 1;
+
+    // run update
+    try std.posix.tcsetattr(std.posix.STDIN_FILENO, .FLUSH, raw);
+
+    std.debug.print("Raw mode is set!\r\n", .{});
+}
+
+fn editorReadKey() u8 {
+    var buf: [1]u8 = undefined;
+    _ = std.posix.read(std.posix.STDIN_FILENO, &buf) catch |e| {
+        std.debug.print("EditorReadKeyErr: {}\n", .{e});
+    };
+
+    return buf[0];
+}
+
+fn getWindowSize(rows: *u16, cols: *u16) void {
+    var winsize: std.posix.winsize = .{
+        .row = 0,
+        .col = 0,
+        .xpixel = 0,
+        .ypixel = 0,
+    };
+    const err = std.posix.system.ioctl(std.posix.STDOUT_FILENO, std.posix.T.IOCGWINSZ, @intFromPtr(&winsize));
+
+    if (std.posix.errno(err) == .SUCCESS) {
+        rows.* = winsize.row;
+        cols.* = winsize.col;
+        std.debug.print("Rows: {d}, Cols: {d}\n", .{ winsize.row, winsize.col });
+    } else {
+        std.debug.print("Failed to get terminal size\n", .{});
+    }
+}
+
+// *** output ***
+
+fn editorDrawRow(writer: *std.Io.Writer) void {
+    for (0..editorState.screen_cols) |_| {
+        writer.print("~\r\n", .{}) catch |e| {
+            std.debug.print("EditorDrawRow: {}\n", .{e});
+        };
+        // writer.flush() catch |e| {
+        //     std.debug.print("EditorDrawRow: {}\n", .{e});
+        // };
+    }
+}
+
+fn editorRefreshScreen(writer: *std.Io.Writer) void {
+    writer.print("\x1b[2J", .{}) catch |e| {
+        std.debug.print("EditorClearScreenErr: {}\n", .{e});
+    };
+    writer.print("\x1b[H", .{}) catch |e| {
+        std.debug.print("EditorClearScreenErr: {}\n", .{e});
+    };
+
+    // editorDrawRow(writer);
+    for (0..editorState.screen_cols) |_| {
+        writer.print("~\r\n", .{}) catch |e| {
+            std.debug.print("EditorDrawRow: {}\n", .{e});
+        };
     }
 
+    writer.print("\x1b[H", .{}) catch |e| {
+        std.debug.print("EditorClearScreenErr: {}\n", .{e});
+    };
+
+    writer.flush() catch |e| {
+        std.debug.print("EditorClearScreenErr: {}\n", .{e});
+    };
+}
+
+// *** input ***
+
+fn editorProcessKey(writer: *std.Io.Writer) void {
+    const c = editorReadKey();
+
+    switch (c) {
+        ctrl_key('q') => {
+            editorRefreshScreen(writer);
+            std.process.exit(0);
+        },
+        else => {},
+    }
+}
+
+// *** init ***/
+
+fn initEditor() void {
+    // TODO:
+    // [cleanup] init editor state here and return from func
+
+    getWindowSize(&editorState.screen_rows, &editorState.screen_cols);
+}
+
+pub fn main(init: std.process.Init) !void {
     // In order to do I/O operations need an `Io` instance.
     const io = init.io;
 
@@ -51,23 +153,22 @@ pub fn main(init: std.process.Init) !void {
     var stdout_file_writer: Io.File.Writer = .init(.stdout(), io, &stdout_buffer);
     const stdout_writer = &stdout_file_writer.interface;
 
-    // try term.printAnotherMessage(stdout_writer);
-    try RawMode.set();
-    defer RawMode.clear() catch |err| {
-        std.debug.print("Normal mode restore failed: {}\n", .{err});
-    };
+    const orig = try std.posix.tcgetattr(std.posix.STDIN_FILENO);
+    // INIT
+    try enableRawMode(orig);
+    initEditor();
 
-    var counter: u8 = 1;
+    defer {
+        std.posix.tcsetattr(std.posix.STDIN_FILENO, .FLUSH, orig) catch |err| {
+            std.debug.print("Normal mode restore failed: {}\r\n", .{err});
+        };
+        std.debug.print("Raw mode is cleared!!\r\n", .{});
+    }
 
-    while (counter <= 10) : (counter += 1) {
-        try stdout_writer.print("\x1b[32mProgress {d}%...\x1b[0m\n", .{counter * 10});
-
-        // sleep here
-        try io.sleep(.fromMilliseconds(1000), .awake);
-        try stdout_writer.flush(); // Don't forget to flush!
-
-        try stdout_writer.print("\x1b[1A", .{}); // move up one line
-        try stdout_writer.print("\x1b[2K", .{}); // clear current line
+    while (true) {
+        editorRefreshScreen(stdout_writer);
+        editorDrawRow(stdout_writer);
+        editorProcessKey(stdout_writer);
     }
 }
 
